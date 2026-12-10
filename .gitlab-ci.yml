@@ -1,0 +1,73 @@
+stages:
+  - basicSetup
+  - buildImage
+  - pushImage
+  - deployToStaging
+  - deployToProd
+
+variables:
+  IMAGE: "$CI_REGISTRY_IMAGE/myimage:t$CI_PIPELINE_IID"
+
+basicSetup:
+  stage: basicSetup
+  script:
+    - curl -4 ifconfig.me
+    - hostname -I
+    - pwd
+    - ls -al
+    - whoami
+    - cat /etc/os-release
+buildImage:
+  stage: buildImage
+  script:
+    - docker image ls
+    - docker-compose -f docker-compose.yaml build
+    - docker image ls
+pushImage:
+  stage: pushImage
+  script:
+    - docker login $CI_REGISTRY -u $CI_REGISTRY_USER -p $CI_REGISTRY_PASSWORD
+    - docker-compose -f docker-compose.yaml push
+    
+    - echo "Docker image pushed successfully"
+    
+    # Always logout from docker
+    - docker logout "$CI_REGISTRY"
+
+deployToStaging:
+  stage: deployToStaging
+  environment:
+    name: staging
+  script:
+    - ssh $DEPLOY_USER@$STAGING_HOST curl -4 ifconfig.me
+    
+    - ssh $DEPLOY_USER@$STAGING_HOST docker login $CI_REGISTRY -u $CI_REGISTRY_USER -p $CI_REGISTRY_PASSWORD
+  
+
+    # Pull latest Docker image
+    - ssh $DEPLOY_USER@$STAGING_HOST "docker pull $IMAGE"
+
+    # Remove existing container
+    - ssh $DEPLOY_USER@$STAGING_HOST "docker rm -f oklabs-app || true" 
+    
+    - ssh $DEPLOY_USER@$STAGING_HOST docker run -d -e APP_ENV=\"$APP_ENV\" -e FQDN=\"$FQDN\" -e LETSENCRYPT_EMAIL=\"$LETSENCRYPT_EMAIL\" --name oklabs-app --restart unless-stopped --network host $IMAGE 
+    
+    # Always Logout from docker
+    - docker logout "$CI_REGISTRY"
+
+deployToProd:
+  stage: deployToProd
+  environment:
+    name: production
+  script:
+    - ssh $DEPLOY_USER@$PROD_HOST -p 2222 curl -4 ifconfig.me
+    
+    - ssh $DEPLOY_USER@$PROD_HOST -p 2222 docker login $CI_REGISTRY -u $CI_REGISTRY_USER -p $CI_REGISTRY_PASSWORD
+
+    # Remove existing container
+    - ssh $DEPLOY_USER@$PROD_HOST -p 2222 "docker rm -f oklabs-app || true" 
+      
+    - ssh $DEPLOY_USER@$PROD_HOST -p 2222 docker run -d -e APP_ENV=\"$APP_ENV\" -e FQDN=\"$FQDN\" -e LETSENCRYPT_EMAIL=\"$LETSENCRYPT_EMAIL\" --name oklabs-app --restart unless-stopped --network host $IMAGE
+
+    # Always Logout from docker
+    - docker logout "$CI_REGISTRY"
