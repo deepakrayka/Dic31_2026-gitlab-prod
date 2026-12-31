@@ -1,3 +1,4 @@
+
 stages:
   - basicSetup
   - buildImage
@@ -17,21 +18,20 @@ basicSetup:
     - ls -al
     - whoami
     - cat /etc/os-release
+
 buildImage:
   stage: buildImage
   script:
     - docker image ls
     - docker-compose -f docker-compose.yaml build
     - docker image ls
+
 pushImage:
   stage: pushImage
   script:
-    - docker login $CI_REGISTRY -u $CI_REGISTRY_USER -p $CI_REGISTRY_PASSWORD
+    - printf '%s' "$CI_REGISTRY_PASSWORD" | docker login "$CI_REGISTRY" -u "$CI_REGISTRY_USER" --password-stdin
     - docker-compose -f docker-compose.yaml push
-    
     - echo "Docker image pushed successfully"
-    
-    # Always logout from docker
     - docker logout "$CI_REGISTRY"
 
 deployToStaging:
@@ -39,24 +39,13 @@ deployToStaging:
   environment:
     name: staging
   script:
-    - echo "STAGING_HOST=$STAGING_HOST"
-    - echo "DEPLOY_USER=$DEPLOY_USER"
-    - ssh -vvv -o UserKnownHostsFile=/home/gitlab-runner/.ssh/known_hosts $DEPLOY_USER@$STAGING_HOST "hostname"
-    - ssh $DEPLOY_USER@$STAGING_HOST curl -4 ifconfig.me
-    
-    - ssh $DEPLOY_USER@$STAGING_HOST docker login $CI_REGISTRY -u $CI_REGISTRY_USER -p $CI_REGISTRY_PASSWORD
-  
-
-    # Pull latest Docker image
-    - ssh $DEPLOY_USER@$STAGING_HOST "docker pull $IMAGE"
-
-    # Remove existing container
-    - ssh $DEPLOY_USER@$STAGING_HOST "docker rm -f oklabs-app || true" 
-    
-    - ssh $DEPLOY_USER@$STAGING_HOST docker run -d -e APP_ENV=\"$APP_ENV\" -e FQDN=\"$FQDN\" -e LETSENCRYPT_EMAIL=\"$LETSENCRYPT_EMAIL\" --name oklabs-app --restart unless-stopped --network host $IMAGE 
-    
-    # Always Logout from docker
-    - docker logout "$CI_REGISTRY"
+    - ssh -o UserKnownHostsFile=/home/gitlab-runner/.ssh/known_hosts "$DEPLOY_USER@$STAGING_HOST" "hostname"
+    - printf '%s' "$CI_REGISTRY_PASSWORD" | ssh -o UserKnownHostsFile=/home/gitlab-runner/.ssh/known_hosts "$DEPLOY_USER@$STAGING_HOST" "docker login '$CI_REGISTRY' -u '$CI_REGISTRY_USER' --password-stdin"
+    - ssh -o UserKnownHostsFile=/home/gitlab-runner/.ssh/known_hosts "$DEPLOY_USER@$STAGING_HOST" "docker pull '$IMAGE'"
+    - ssh -o UserKnownHostsFile=/home/gitlab-runner/.ssh/known_hosts "$DEPLOY_USER@$STAGING_HOST" "docker volume create letsencrypt-data"
+    - ssh -o UserKnownHostsFile=/home/gitlab-runner/.ssh/known_hosts "$DEPLOY_USER@$STAGING_HOST" "docker rm -f oklabs-app || true"
+    - ssh -o UserKnownHostsFile=/home/gitlab-runner/.ssh/known_hosts "$DEPLOY_USER@$STAGING_HOST" "docker run -d --network host -v letsencrypt-data:/etc/letsencrypt -e APP_ENV='$APP_ENV' -e FQDN='$FQDN' -e LETSENCRYPT_EMAIL='$LETSENCRYPT_EMAIL' --name oklabs-app --restart unless-stopped '$IMAGE'"
+    - ssh -o UserKnownHostsFile=/home/gitlab-runner/.ssh/known_hosts "$DEPLOY_USER@$STAGING_HOST" "docker logout '$CI_REGISTRY'"
 
 deployToProd:
   stage: deployToProd
@@ -65,8 +54,10 @@ deployToProd:
   script:
     - hostname
     - curl -4 ifconfig.me
-    - docker login $CI_REGISTRY -u $CI_REGISTRY_USER -p $CI_REGISTRY_PASSWORD
-    - docker pull $IMAGE
+    - printf '%s' "$CI_REGISTRY_PASSWORD" | docker login "$CI_REGISTRY" -u "$CI_REGISTRY_USER" --password-stdin
+    - docker pull "$IMAGE"
+    - docker volume create letsencrypt-data
     - docker rm -f oklabs-app || true
-    - docker run -d -e APP_ENV="$APP_ENV" -e FQDN="$FQDN" -e LETSENCRYPT_EMAIL="$LETSENCRYPT_EMAIL" --name oklabs-app --restart unless-stopped --network host $IMAGE
+    - docker run -d -p 80:80 -p 443:443 -v letsencrypt-data:/etc/letsencrypt -e APP_ENV="$APP_ENV" -e FQDN="$FQDN" -e LETSENCRYPT_EMAIL="$LETSENCRYPT_EMAIL" --name oklabs-app --restart unless-stopped "$IMAGE"
     - docker logout "$CI_REGISTRY"
+

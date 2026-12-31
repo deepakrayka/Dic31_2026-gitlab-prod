@@ -1,5 +1,4 @@
 #!/bin/bash
-
 set -e
 
 APP_ENV="${APP_ENV:-development}"
@@ -10,79 +9,55 @@ CERT_DIR="/etc/letsencrypt/live/${FQDN}"
 FULLCHAIN="${CERT_DIR}/fullchain.pem"
 PRIVKEY="${CERT_DIR}/privkey.pem"
 
-SSL_ENABLED=false
+echo "================================"
+echo "Environment: ${APP_ENV}"
+echo "Domain: ${FQDN}"
+echo "================================"
 
-echo "======================================"
-echo " Application: ${NAME:-unknown}"
-echo " Environment: ${APP_ENV}"
-echo " Domain:      ${FQDN}"
-echo "======================================"
+echo "ServerName ${FQDN}" > /etc/apache2/conf-available/servername.conf
+a2enconf servername >/dev/null
 
-# Development: HTTP only
-if [ "$APP_ENV" = "development" ]; then
+# Start Apache first so HTTP challenge can be served
+apache2ctl configtest
+apache2ctl -D FOREGROUND &
+APACHE_PID=$!
 
-    echo "[INFO] Development mode. SSL disabled."
+# Wait for Apache to start
+for i in $(seq 1 30); do
+    if curl -fsS http://127.0.0.1/ >/dev/null 2>&1; then
+        break
+    fi
+    sleep 1
+done
 
-else
+if [ "$APP_ENV" != "development" ]; then
 
-    echo "[INFO] Checking SSL certificate..."
+    if [ ! -f "$FULLCHAIN" ] || [ ! -f "$PRIVKEY" ]; then
 
-    # Check existing certificate
-    if [ -f "$FULLCHAIN" ] && [ -f "$PRIVKEY" ] &&
-       openssl x509 -in "$FULLCHAIN" -noout \
-         -checkend 0 -checkhost "$FQDN" >/dev/null 2>&1; then
+        if [ -n "$LETSENCRYPT_EMAIL" ] && [ "$FQDN" != "localhost" ]; then
+            echo "Requesting SSL certificate..."
 
-        echo "[SUCCESS] Existing SSL certificate is valid."
-        SSL_ENABLED=true
-
-    else
-
-        echo "[WARNING] Certificate missing, expired or invalid."
-
-        # Validate required configuration
-        if [ -z "$LETSENCRYPT_EMAIL" ] || [ "$FQDN" = "localhost" ]; then
-            echo "[ERROR] Valid FQDN and LETSENCRYPT_EMAIL are required."
-        else
-
-            echo "[INFO] Requesting Let's Encrypt certificate..."
-
-            # Certbot standalone requires public port 80
-            if certbot certonly \
-                --standalone \
-                --preferred-challenges http \
+            certbot certonly \
+                --webroot \
+                -w /var/www/html \
                 --cert-name "$FQDN" \
                 -d "$FQDN" \
                 --email "$LETSENCRYPT_EMAIL" \
                 --agree-tos \
-                --non-interactive; then
-
-                echo "[SUCCESS] Certificate issued successfully."
-
-                if openssl x509 -in "$FULLCHAIN" -noout \
-                    -checkend 0 -checkhost "$FQDN" >/dev/null 2>&1; then
-                    SSL_ENABLED=true
-                fi
-
-            else
-                echo "[ERROR] Certbot certificate request failed."
-            fi
-
+                --non-interactive || echo "WARNING: Certificate request failed. HTTP remains available."
+        else
+            echo "WARNING: Domain or email is missing."
         fi
     fi
-fi
 
-# Configure Apache global ServerName
-echo "ServerName ${FQDN}" > /etc/apache2/conf-available/servername.conf
-a2enconf servername >/dev/null
+    if [ -f "$FULLCHAIN" ] && [ -f "$PRIVKEY" ] &&
+       openssl x509 -in "$FULLCHAIN" -noout -checkend 0 -checkhost "$FQDN"; then
 
-# Configure HTTPS
-if [ "$SSL_ENABLED" = true ]; then
+        echo "Configuring HTTPS..."
 
-    echo "[INFO] Enabling Apache SSL..."
+        a2enmod ssl >/dev/null
 
-    a2enmod ssl >/dev/null
-
-    cat > /etc/apache2/sites-available/000-default-ssl.conf <<EOF
+        cat > /etc/apache2/sites-available/000-default-ssl.conf <<SSL
 <VirtualHost *:443>
     ServerName ${FQDN}
     DocumentRoot /var/www/html
@@ -96,22 +71,15 @@ if [ "$SSL_ENABLED" = true ]; then
         AllowOverride All
         Require all granted
     </Directory>
-
-    ErrorLog \${APACHE_LOG_DIR}/ssl-error.log
-    CustomLog \${APACHE_LOG_DIR}/ssl-access.log combined
 </VirtualHost>
-EOF
+SSL
 
-    a2ensite 000-default-ssl.conf >/dev/null
-
-    echo "[SUCCESS] HTTPS enabled."
-
-else
-    echo "[WARNING] SSL unavailable. Continuing with HTTP."
+        a2ensite 000-default-ssl.conf >/dev/null
+        apache2ctl configtest && apache2ctl graceful
+        echo "HTTPS configuration enabled."
+    else
+        echo "HTTP only. Valid SSL certificate not available."
+    fi
 fi
 
-apache2ctl configtest
-
-echo "[INFO] Starting Apache..."
-
-exec apache2ctl -D FOREGROUND
+wait "$APACHE_PID"
